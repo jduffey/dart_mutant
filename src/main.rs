@@ -264,6 +264,7 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
             args.parallel,
             args.timeout,
             test_pb.clone(),
+            args.verbose && !args.quiet,
         )
         .await?;
 

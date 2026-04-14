@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::sync::{Mutex, Semaphore};
@@ -26,12 +25,44 @@ struct FileRestoreGuard {
 impl Drop for FileRestoreGuard {
     fn drop(&mut self) {
         if let Err(e) = std::fs::write(&self.path, &self.original_content) {
-            eprintln!(
-                "Warning: Failed to restore file {}: {}",
-                self.path.display(),
-                e
-            );
+            tracing::warn!(path = %self.path.display(), error = %e, "failed to restore file");
         }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ProgressStats {
+    total: usize,
+    tested: usize,
+    killed: usize,
+    survived: usize,
+    timeout: usize,
+}
+
+impl ProgressStats {
+    fn new(total: usize) -> Self {
+        Self {
+            total,
+            ..Self::default()
+        }
+    }
+
+    fn record(&mut self, status: MutantStatus) -> String {
+        self.tested += 1;
+        match status {
+            MutantStatus::Killed => self.killed += 1,
+            MutantStatus::Survived => self.survived += 1,
+            MutantStatus::Timeout => self.timeout += 1,
+            _ => {}
+        }
+        self.message()
+    }
+
+    fn message(&self) -> String {
+        format!(
+            "Mutants tested: {}/{}; Survived: {}; Timeout: {}; Killed: {}",
+            self.tested, self.total, self.survived, self.timeout, self.killed
+        )
     }
 }
 
@@ -109,6 +140,7 @@ pub async fn run_mutation_tests(
     parallel_jobs: usize,
     timeout_secs: u64,
     progress: ProgressBar,
+    verbose_progress: bool,
 ) -> Result<Vec<MutantTestResult>> {
     info!(
         mutations = mutations.len(),
@@ -124,9 +156,7 @@ pub async fn run_mutation_tests(
     // Per-file locks to prevent concurrent mutations on the same file
     let file_locks: FileLocks = Arc::new(Mutex::new(HashMap::new()));
 
-    // Counters for progress display
-    let killed = Arc::new(AtomicUsize::new(0));
-    let survived = Arc::new(AtomicUsize::new(0));
+    let progress_stats = Arc::new(StdMutex::new(ProgressStats::new(mutations.len())));
 
     let handles: Vec<_> = mutations
         .iter()
@@ -135,8 +165,7 @@ pub async fn run_mutation_tests(
             let semaphore = semaphore.clone();
             let project_path = project_path.clone();
             let progress = progress.clone();
-            let killed = killed.clone();
-            let survived = survived.clone();
+            let progress_stats = progress_stats.clone();
             let file_locks = file_locks.clone();
 
             tokio::spawn(async move {
@@ -156,21 +185,7 @@ pub async fn run_mutation_tests(
 
                 let result = test_single_mutation(&project_path, &mutation, timeout_duration).await;
 
-                // Update counters and progress
-                match result.status {
-                    MutantStatus::Killed | MutantStatus::Timeout => {
-                        killed.fetch_add(1, Ordering::SeqCst);
-                    }
-                    MutantStatus::Survived => {
-                        survived.fetch_add(1, Ordering::SeqCst);
-                    }
-                    _ => {}
-                }
-
-                let k = killed.load(Ordering::SeqCst);
-                let s = survived.load(Ordering::SeqCst);
-                progress.set_message(format!("killed: {} survived: {}", k, s));
-                progress.inc(1);
+                update_progress(&progress_stats, &progress, result.status, verbose_progress);
 
                 result
             })
@@ -189,6 +204,28 @@ pub async fn run_mutation_tests(
         "mutation test run complete"
     );
     Ok(results)
+}
+
+fn update_progress(
+    progress_stats: &Arc<StdMutex<ProgressStats>>,
+    progress: &ProgressBar,
+    status: MutantStatus,
+    verbose_progress: bool,
+) {
+    let update = format_progress_update(progress_stats, status);
+    progress.set_message(update.clone());
+    progress.inc(1);
+    if verbose_progress {
+        progress.println(update);
+    }
+}
+
+fn format_progress_update(
+    progress_stats: &Arc<StdMutex<ProgressStats>>,
+    status: MutantStatus,
+) -> String {
+    let mut stats = progress_stats.lock().unwrap_or_else(|e| e.into_inner());
+    stats.record(status)
 }
 
 /// Test a single mutation
@@ -318,7 +355,7 @@ mod tests {
     use super::*;
     use crate::mutation::{MutationOperator, SourceLocation};
     use std::path::PathBuf;
-    use std::sync::atomic::AtomicU32;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     fn create_test_mutation() -> Mutation {
         Mutation {
@@ -371,6 +408,29 @@ mod tests {
         assert_eq!(mutation.id, "test");
         assert_eq!(mutation.original, "+");
         assert_eq!(mutation.mutated, "-");
+    }
+
+    #[test]
+    fn test_progress_stats_message_updates_per_mutant() {
+        let progress_stats = Arc::new(StdMutex::new(ProgressStats::new(505)));
+
+        let first = format_progress_update(&progress_stats, MutantStatus::Survived);
+        assert_eq!(
+            first,
+            "Mutants tested: 1/505; Survived: 1; Timeout: 0; Killed: 0"
+        );
+
+        let second = format_progress_update(&progress_stats, MutantStatus::Timeout);
+        assert_eq!(
+            second,
+            "Mutants tested: 2/505; Survived: 1; Timeout: 1; Killed: 0"
+        );
+
+        let third = format_progress_update(&progress_stats, MutantStatus::Killed);
+        assert_eq!(
+            third,
+            "Mutants tested: 3/505; Survived: 1; Timeout: 1; Killed: 1"
+        );
     }
 
     #[tokio::test]

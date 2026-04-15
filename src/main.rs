@@ -381,13 +381,10 @@ fn print_summary(result: &MutationResult, duration: std::time::Duration) {
 
     let score_bar = create_score_bar(result.mutation_score);
     println!("  Mutation Score: {}", score_bar);
+    let score_text = format_score_percentage(result.mutation_score);
     println!(
-        "  {:.1}%\n",
-        match score_color {
-            "green" => format!("{:.1}%", result.mutation_score).green(),
-            "yellow" => format!("{:.1}%", result.mutation_score).yellow(),
-            _ => format!("{:.1}%", result.mutation_score).red(),
-        }
+        "  {}\n",
+        colorize_score_percentage(&score_text, score_color)
     );
 
     println!("  {} Killed:      {}", "●".green(), result.killed);
@@ -421,5 +418,28 @@ fn create_score_bar(score: f64) -> String {
         bar.yellow().to_string()
     } else {
         bar.red().to_string()
+    }
+}
+
+fn format_score_percentage(score: f64) -> String {
+    format!("{score:.2}%")
+}
+
+fn colorize_score_percentage(score_text: &str, score_color: &str) -> colored::ColoredString {
+    match score_color {
+        "green" => score_text.green(),
+        "yellow" => score_text.yellow(),
+        _ => score_text.red(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_score_percentage_for_thirteen_of_sixteen_is_81_25_percent() {
+        let score = (13.0 / 16.0) * 100.0;
+        assert_eq!(format_score_percentage(score), "81.25%");
     }
 }

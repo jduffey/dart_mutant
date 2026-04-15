@@ -9,12 +9,13 @@ mod parser;
 mod report;
 mod runner;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use cli::Args;
 use colored::Colorize;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use report::MutationResult;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tracing::{info, warn};
 
@@ -248,9 +249,17 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
         // Return empty results for dry run
         vec![]
     } else {
+        let project_root = resolve_project_root(&args.path)?;
+        tracing::info!(
+            path = %args.path.display(),
+            project_root = %project_root.display(),
+            file_count = dart_files.len(),
+            "resolved project root for test execution"
+        );
+
         // Pre-flight: confirm the suite is green before mutating anything.
         // A red baseline would make every mutant look "killed" (a false 100%).
-        verify_baseline_or_bail(&args.path, args.timeout, &multi_progress).await?;
+        verify_baseline_or_bail(&project_root, args.timeout, &multi_progress).await?;
 
         let test_pb = create_progress_bar(
             &multi_progress,
@@ -259,7 +268,7 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
         );
 
         let results = runner::run_mutation_tests(
-            &args.path,
+            &project_root,
             &mutations_to_test,
             args.parallel,
             args.timeout,
@@ -311,11 +320,7 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
 ///
 /// Implements [RUNNER-BASELINE]: a failing unmutated suite makes every mutant
 /// appear killed, so we refuse to produce a (bogus) mutation score.
-async fn verify_baseline_or_bail(
-    path: &std::path::Path,
-    timeout: u64,
-    mp: &MultiProgress,
-) -> Result<()> {
+async fn verify_baseline_or_bail(path: &Path, timeout: u64, mp: &MultiProgress) -> Result<()> {
     let pb = create_spinner(mp, "Verifying baseline (running unmutated tests)...");
     let status = runner::verify_baseline(path, timeout).await?;
     match status {
@@ -333,6 +338,37 @@ async fn verify_baseline_or_bail(
             )
         }
     }
+}
+
+fn resolve_project_root(path: &Path) -> Result<PathBuf> {
+    let search_root = mutation_search_root(path)?;
+    find_pubspec_root(&search_root)
+        .with_context(|| format!("Failed to find pubspec.yaml above {}", path.display()))
+}
+
+fn mutation_search_root(path: &Path) -> Result<PathBuf> {
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .context("Failed to determine current working directory")?
+            .join(path)
+    };
+
+    if resolved.is_dir() {
+        return Ok(resolved);
+    }
+
+    resolved
+        .parent()
+        .map(Path::to_path_buf)
+        .with_context(|| format!("Path {} has no parent directory", path.display()))
+}
+
+fn find_pubspec_root(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|candidate| candidate.join("pubspec.yaml").is_file())
+        .map(Path::to_path_buf)
 }
 
 fn create_spinner(mp: &MultiProgress, message: &str) -> ProgressBar {

@@ -85,6 +85,36 @@ fn copy_fixtures_to_temp() -> Option<tempfile::TempDir> {
     copy_fixture_to_temp("simple_dart_project").map(|(temp_dir, _)| temp_dir)
 }
 
+fn prepare_temp_project() -> Option<(tempfile::TempDir, PathBuf)> {
+    let temp_fixtures = copy_fixtures_to_temp()?;
+    let project_path = temp_fixtures.path().join("simple_dart_project");
+    let output = Command::new("dart")
+        .args(["pub", "get"])
+        .current_dir(&project_path)
+        .output()
+        .ok()?;
+
+    output
+        .status
+        .success()
+        .then_some((temp_fixtures, project_path))
+}
+
+fn assert_report_has_tested_mutants(report_path: &std::path::Path) {
+    let json = std::fs::read_to_string(report_path).expect("Should read report");
+    let report: serde_json::Value = serde_json::from_str(&json).expect("Should parse JSON");
+    let mutants = report["files"]["lib/calculator.dart"]["mutants"]
+        .as_array()
+        .expect("Should contain calculator mutants");
+
+    assert!(
+        mutants
+            .iter()
+            .any(|mutant| mutant["status"] != "CompileError"),
+        "Scoped mutation run should produce real outcomes, not only compile errors"
+    );
+}
+
 mod cli_arguments {
     use super::*;
 
@@ -445,23 +475,10 @@ mod full_pipeline_e2e {
             return;
         }
 
-        // IMPORTANT: Copy fixtures to temp dir to prevent corruption during mutation testing
-        let Some(temp_fixtures) = copy_fixtures_to_temp() else {
-            println!("Skipping: failed to copy fixtures");
-            return;
-        };
-        let project_path = temp_fixtures.path().join("simple_dart_project");
-
-        // Run dart pub get on the COPY
-        let pub_get = Command::new("dart")
-            .args(["pub", "get"])
-            .current_dir(&project_path)
-            .output();
-
-        if pub_get.is_err() || !pub_get.unwrap().status.success() {
+        let Some((temp_fixtures, project_path)) = prepare_temp_project() else {
             println!("Skipping: dart pub get failed");
             return;
-        }
+        };
 
         let temp_output = std::env::temp_dir().join("dart_mutant_e2e_test");
         std::fs::create_dir_all(&temp_output).ok();
@@ -510,6 +527,7 @@ mod full_pipeline_e2e {
 
         // Cleanup (temp_fixtures auto-cleans on drop, but output dir needs manual cleanup)
         std::fs::remove_dir_all(&temp_output).ok();
+        drop(temp_fixtures);
     }
 
     #[test]
@@ -519,23 +537,10 @@ mod full_pipeline_e2e {
             return;
         }
 
-        // IMPORTANT: Copy fixtures to temp dir to prevent corruption during mutation testing
-        let Some(temp_fixtures) = copy_fixtures_to_temp() else {
-            println!("Skipping: failed to copy fixtures");
-            return;
-        };
-        let project_path = temp_fixtures.path().join("simple_dart_project");
-
-        // Run dart pub get on the COPY
-        let pub_get = Command::new("dart")
-            .args(["pub", "get"])
-            .current_dir(&project_path)
-            .output();
-
-        if pub_get.is_err() || !pub_get.unwrap().status.success() {
+        let Some((temp_fixtures, project_path)) = prepare_temp_project() else {
             println!("Skipping: dart pub get failed");
             return;
-        }
+        };
 
         let temp_output = std::env::temp_dir().join("dart_mutant_ai_report_test");
         std::fs::create_dir_all(&temp_output).ok();
@@ -604,6 +609,85 @@ mod full_pipeline_e2e {
 
         // Cleanup (temp_fixtures auto-cleans on drop)
         std::fs::remove_dir_all(&temp_output).ok();
+        drop(temp_fixtures);
+    }
+
+    #[test]
+    fn file_path_run_executes_tests_from_package_root() {
+        if !binary_exists() || !dart_available() {
+            println!("Skipping: binary not built or Dart not available");
+            return;
+        }
+
+        let Some((temp_fixtures, project_path)) = prepare_temp_project() else {
+            println!("Skipping: dart pub get failed");
+            return;
+        };
+
+        let temp_output = std::env::temp_dir().join("dart_mutant_file_scope_test");
+        std::fs::create_dir_all(&temp_output).ok();
+
+        let output = Command::new(binary_path())
+            .current_dir(&project_path)
+            .args([
+                "--path",
+                "lib/calculator.dart",
+                "--output",
+                temp_output.to_str().unwrap(),
+                "--json",
+                "--sample",
+                "3",
+                "--timeout",
+                "10",
+            ])
+            .output()
+            .expect("Failed to execute command");
+
+        println!("stdout: {}", String::from_utf8_lossy(&output.stdout));
+        println!("stderr: {}", String::from_utf8_lossy(&output.stderr));
+
+        assert_report_has_tested_mutants(&temp_output.join("mutation-report.json"));
+        std::fs::remove_dir_all(&temp_output).ok();
+        drop(temp_fixtures);
+    }
+
+    #[test]
+    fn subdirectory_path_run_executes_tests_from_package_root() {
+        if !binary_exists() || !dart_available() {
+            println!("Skipping: binary not built or Dart not available");
+            return;
+        }
+
+        let Some((temp_fixtures, project_path)) = prepare_temp_project() else {
+            println!("Skipping: dart pub get failed");
+            return;
+        };
+
+        let temp_output = std::env::temp_dir().join("dart_mutant_subdir_scope_test");
+        std::fs::create_dir_all(&temp_output).ok();
+
+        let output = Command::new(binary_path())
+            .current_dir(&project_path)
+            .args([
+                "--path",
+                "lib",
+                "--output",
+                temp_output.to_str().unwrap(),
+                "--json",
+                "--sample",
+                "3",
+                "--timeout",
+                "10",
+            ])
+            .output()
+            .expect("Failed to execute command");
+
+        println!("stdout: {}", String::from_utf8_lossy(&output.stdout));
+        println!("stderr: {}", String::from_utf8_lossy(&output.stderr));
+
+        assert_report_has_tested_mutants(&temp_output.join("mutation-report.json"));
+        std::fs::remove_dir_all(&temp_output).ok();
+        drop(temp_fixtures);
     }
 }
 

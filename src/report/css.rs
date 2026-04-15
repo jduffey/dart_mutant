@@ -545,6 +545,13 @@ code {
   flex-wrap: wrap;
 }
 
+.mutant-reason {
+  margin-top: var(--spacing-sm);
+  color: var(--color-error);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+}
+
 .code-original {
   color: var(--color-survived);
   text-decoration: line-through;

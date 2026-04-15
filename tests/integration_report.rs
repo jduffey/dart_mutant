@@ -403,6 +403,10 @@ mod json_report_structure {
         #[serde(rename = "mutatorName")]
         mutator_name: String,
         status: String,
+        #[serde(rename = "statusReason")]
+        status_reason: Option<String>,
+        #[serde(rename = "failureType")]
+        failure_type: Option<String>,
     }
 
     #[test]
@@ -416,6 +420,8 @@ mod json_report_structure {
                     id: "abc123".to_string(),
                     mutator_name: "ArithmeticOperator".to_string(),
                     status: "Killed".to_string(),
+                    status_reason: None,
+                    failure_type: None,
                 }],
             },
         );
@@ -474,6 +480,27 @@ mod json_report_structure {
             let parsed: Result<MockJsonMutant, _> = serde_json::from_str(&json);
             assert!(parsed.is_ok(), "Status '{}' should be valid", status);
         }
+    }
+
+    #[test]
+    fn compile_error_status_can_include_runner_details() {
+        let json = r#"{
+            "id":"x",
+            "mutatorName":"Test",
+            "status":"CompileError",
+            "statusReason":"Failed to run dart test: Not a directory",
+            "failureType":"Error"
+        }"#;
+
+        let parsed: Result<MockJsonMutant, _> = serde_json::from_str(json);
+        assert!(parsed.is_ok(), "CompileError should allow detail fields");
+
+        let mutant = parsed.unwrap();
+        assert_eq!(
+            mutant.status_reason.as_deref(),
+            Some("Failed to run dart test: Not a directory")
+        );
+        assert_eq!(mutant.failure_type.as_deref(), Some("Error"));
     }
 }
 

@@ -323,6 +323,7 @@ fn generate_file_section(file_stats: &FileStats) -> String {
         .map(|m| {
             let status_class = MutantStatusDisplay::css_class(&m.status);
             let status_emoji = MutantStatusDisplay::emoji(&m.status);
+            let status_reason = render_status_reason(m);
             format!(
                 r#"<div class="mutant-item {status_class}">
                     <div class="mutant-status">{status_emoji}</div>
@@ -334,6 +335,7 @@ fn generate_file_section(file_stats: &FileStats) -> String {
                             →
                             <span class="code-replacement">{replacement}</span>
                         </div>
+                        {status_reason}
                     </div>
                 </div>"#,
                 status_class = status_class,
@@ -343,6 +345,7 @@ fn generate_file_section(file_stats: &FileStats) -> String {
                 description = html_escape(&m.mutation.description),
                 original = html_escape(&m.mutation.original),
                 replacement = html_escape(&m.mutation.mutated),
+                status_reason = status_reason,
             )
         })
         .collect();
@@ -367,6 +370,15 @@ fn generate_file_section(file_stats: &FileStats) -> String {
         score_class = score_class,
         mutants_html = mutants_html,
     )
+}
+
+fn render_status_reason(result: &MutantTestResult) -> String {
+    json_status_reason(result).map_or_else(String::new, |reason| {
+        format!(
+            r#"<div class="mutant-reason">{}</div>"#,
+            html_escape(&reason)
+        )
+    })
 }
 
 fn html_escape(s: &str) -> String {
@@ -431,6 +443,10 @@ struct JsonMutant {
     mutator_name: String,
     replacement: String,
     status: String,
+    #[serde(rename = "statusReason", skip_serializing_if = "Option::is_none")]
+    status_reason: Option<String>,
+    #[serde(rename = "failureType", skip_serializing_if = "Option::is_none")]
+    failure_type: Option<String>,
     location: JsonLocation,
     description: String,
 }
@@ -457,14 +473,9 @@ fn generate_json_files(results: &[MutantTestResult]) -> HashMap<String, JsonFile
             id: result.mutation.id.clone(),
             mutator_name: result.mutation.operator.name().to_string(),
             replacement: result.mutation.mutated.clone(),
-            status: match result.status {
-                MutantStatus::Killed => "Killed",
-                MutantStatus::Survived => "Survived",
-                MutantStatus::Timeout => "Timeout",
-                MutantStatus::NoCoverage => "NoCoverage",
-                MutantStatus::Error | MutantStatus::Pending => "CompileError",
-            }
-            .to_string(),
+            status: json_status(result.status).to_string(),
+            status_reason: json_status_reason(result),
+            failure_type: json_failure_type(result.status).map(str::to_string),
             location: JsonLocation {
                 start: JsonPosition {
                     line: result.mutation.location.start_line,
@@ -489,6 +500,38 @@ fn generate_json_files(results: &[MutantTestResult]) -> HashMap<String, JsonFile
     }
 
     files
+}
+
+fn json_status(status: MutantStatus) -> &'static str {
+    match status {
+        MutantStatus::Killed => "Killed",
+        MutantStatus::Survived => "Survived",
+        MutantStatus::Timeout => "Timeout",
+        MutantStatus::NoCoverage => "NoCoverage",
+        MutantStatus::Error | MutantStatus::Pending => "CompileError",
+    }
+}
+
+fn json_status_reason(result: &MutantTestResult) -> Option<String> {
+    if !matches!(
+        result.status,
+        MutantStatus::Error | MutantStatus::Pending | MutantStatus::Timeout
+    ) {
+        return None;
+    }
+
+    result.error.as_ref().and_then(|reason| {
+        let trimmed = reason.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
+}
+
+fn json_failure_type(status: MutantStatus) -> Option<&'static str> {
+    match status {
+        MutantStatus::Error => Some("Error"),
+        MutantStatus::Pending => Some("Pending"),
+        _ => None,
+    }
 }
 
 /// Generate an AI-friendly markdown report optimized for LLM consumption
@@ -525,6 +568,8 @@ pub fn generate_ai_report(
     );
     let _ = writeln!(report, "- **Timeout**: {}", result.timeout);
     let _ = writeln!(report, "- **Errors**: {}\n", result.errors);
+
+    append_error_section(&mut report, test_results);
 
     // Group survived mutants by file
     let mut survived_by_file: HashMap<String, Vec<&MutantTestResult>> = HashMap::new();
@@ -592,6 +637,30 @@ pub fn generate_ai_report(
     std::fs::write(output_path, report).context("Failed to write AI report")?;
 
     Ok(())
+}
+
+fn append_error_section(report: &mut String, test_results: &[MutantTestResult]) {
+    let errors: Vec<_> = test_results
+        .iter()
+        .filter(|result| matches!(result.status, MutantStatus::Error | MutantStatus::Pending))
+        .collect();
+
+    if errors.is_empty() {
+        return;
+    }
+
+    report.push_str("## Runner Errors (Investigation Required)\n\n");
+    for result in errors {
+        let reason = json_status_reason(result).unwrap_or_else(|| "Unknown error".to_string());
+        let _ = writeln!(
+            report,
+            "- `{}`:{} — {}",
+            result.mutation.location.file.display(),
+            result.mutation.location.start_line,
+            reason
+        );
+    }
+    report.push('\n');
 }
 
 /// Generate a test hint based on the mutation operator

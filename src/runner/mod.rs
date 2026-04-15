@@ -197,9 +197,12 @@ pub async fn run_mutation_tests(
         results.push(handle.await?);
     }
 
+    let stats = progress_stats.lock().unwrap_or_else(|e| e.into_inner());
     info!(
-        killed = killed.load(Ordering::SeqCst),
-        survived = survived.load(Ordering::SeqCst),
+        killed = stats.killed,
+        survived = stats.survived,
+        timeout = stats.timeout,
+        tested = stats.tested,
         total = results.len(),
         "mutation test run complete"
     );

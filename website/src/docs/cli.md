@@ -27,11 +27,12 @@ dart_mutant [OPTIONS]
 
 ## Test Execution
 
-| Option             | Description                     | Default   |
-| ------------------ | ------------------------------- | --------- |
-| `--parallel <N>`   | Number of parallel test jobs    | CPU count |
-| `--timeout <SECS>` | Per-mutation timeout in seconds | 30        |
-| `--sample <N>`     | Test only N random mutations    | All       |
+| Option                     | Description                            | Default                        |
+| -------------------------- | -------------------------------------- | ------------------------------ |
+| `--parallel <N>`           | Number of parallel test jobs           | CPU count                      |
+| `--timeout <SECS>`         | Per-mutation timeout in seconds        | 30                             |
+| `--sample <N>`             | Test only N deterministic mutations    | All                            |
+| `--test-command <COMMAND>` | Baseline and per-mutant test command   | `dart test --reporter=compact` |
 
 ### Examples
 
@@ -44,7 +45,24 @@ dart_mutant --sample 50 --timeout 10
 
 # Preview mutations without running tests
 dart_mutant --dry-run
+
+# Run Flutter tests instead of dart test
+dart_mutant --test-command "flutter test"
+
+# Route each mutant through a wrapper script
+dart_mutant --test-command "./tool/mutant_test.sh"
 ```
+
+`--test-command` is parsed with shell-style quoting, then executed directly as
+program plus argv. For example,
+`--test-command "flutter test --plain-name 'wheel spins'"` passes
+`wheel spins` as one argument without inserting an implicit shell.
+
+Per-mutant executions receive environment variables for routing:
+`DART_MUTANT_ID`, `DART_MUTANT_FILE`, `DART_MUTANT_FILE_ABSOLUTE`,
+`DART_MUTANT_PROJECT_ROOT`, `DART_MUTANT_LINE`, `DART_MUTANT_COLUMN`,
+`DART_MUTANT_OPERATOR`, `DART_MUTANT_ORIGINAL`, and
+`DART_MUTANT_REPLACEMENT`.
 
 ## Filtering
 
@@ -52,6 +70,7 @@ dart_mutant --dry-run
 | --------------------- | ------------------------------------------- |
 | `--glob <PATTERN>`    | Only mutate files matching glob pattern     |
 | `--exclude <PATTERN>` | Exclude files matching pattern (can repeat) |
+| `--coverage-file <LCOV>` | Mark mutants outside covered LCOV lines as `NoCoverage` |
 
 ### Default Exclusions
 
@@ -70,6 +89,10 @@ dart_mutant --glob "lib/src/core/**/*.dart"
 
 # Exclude specific directories
 dart_mutant --exclude "**/legacy/**" --exclude "**/deprecated/**"
+
+# Use Flutter coverage to avoid executing uncovered mutants
+flutter test --coverage
+dart_mutant --coverage-file coverage/lcov.info
 ```
 
 ## Incremental Mode

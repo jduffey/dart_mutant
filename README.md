@@ -48,8 +48,10 @@ Open `./mutation-reports/mutation-report.html` to see what your tests missed.
 
 ```bash
 dart_mutant -j 8                          # parallel jobs (default: CPU count)
-dart_mutant --sample 50                   # quick feedback on a subset
+dart_mutant --sample 50                   # quick feedback on a deterministic subset
 dart_mutant --threshold 80                # fail if score < 80
+dart_mutant --test-command "flutter test" # use Flutter or a wrapper script
+dart_mutant --coverage-file coverage/lcov.info # skip uncovered mutants
 dart_mutant --incremental --base-ref main # only test changed files
 ```
 
@@ -84,7 +86,17 @@ See [docs/operators](https://dartmutant.dev/docs/operators/) for the full list.
 
 - **Killed** — a test failed when the mutation was applied (good)
 - **Survived** — every test still passed (a gap in your suite)
-- **Timeout** — the mutation caused the test to hang (counted as killed)
+- **Timeout** — tests exceeded `--timeout`; counted in the score but reported separately
+- **NoCoverage** — the supplied LCOV file did not cover the mutant line
+
+The default test command is `dart test --reporter=compact`. Custom commands are
+split with shell-style quoting and then executed directly, so
+`--test-command "flutter test --plain-name 'wheel spins'"` becomes one program
+plus argv, not an implicit shell script. Per-mutant runs receive
+`DART_MUTANT_ID`, `DART_MUTANT_FILE`, `DART_MUTANT_FILE_ABSOLUTE`,
+`DART_MUTANT_PROJECT_ROOT`, `DART_MUTANT_LINE`, `DART_MUTANT_COLUMN`,
+`DART_MUTANT_OPERATOR`, `DART_MUTANT_ORIGINAL`, and
+`DART_MUTANT_REPLACEMENT`.
 
 ## License
 

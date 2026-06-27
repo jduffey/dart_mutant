@@ -345,15 +345,8 @@ impl MutationOperator {
 
 /// Sample a subset of mutations for quicker testing
 pub fn sample_mutations(mutations: &[Mutation], count: usize) -> Vec<Mutation> {
-    use rand::seq::SliceRandom;
-    let mut rng = rand::thread_rng();
-
     if count >= mutations.len() {
         return mutations.to_vec();
     }
-
-    let mut sampled: Vec<_> = mutations.to_vec();
-    sampled.shuffle(&mut rng);
-    sampled.truncate(count);
-    sampled
+    mutations.iter().take(count).cloned().collect()
 }

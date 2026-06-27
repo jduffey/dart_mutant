@@ -146,9 +146,6 @@ console = "0.15"
 # Parallel processing
 rayon = "1.10"
 
-# Random selection for sampling
-rand = "0.8"
-
 # Time tracking
 chrono = { version = "0.4", features = ["serde"] }
 
@@ -167,6 +164,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Command detection
 which = "7.0"
+shlex = "1.3"
 
 # HTTP client for AI APIs
 reqwest = { version = "0.12", features = ["json"] }

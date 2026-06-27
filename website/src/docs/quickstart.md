@@ -66,7 +66,7 @@ Or manually open `./mutation-reports/mutation-report.html`.
 Testing all mutations can take a while. For quick feedback during development:
 
 ```bash
-# Test only 50 random mutations
+# Test only the first 50 deterministic mutations
 dart_mutant --sample 50
 
 # Shorter timeout for faster iteration
@@ -91,7 +91,7 @@ dart_mutant --incremental --base-ref main
 | ---------------- | ------------------------------------ |
 | `--path <dir>`   | Project directory (default: current) |
 | `--parallel <n>` | Number of parallel test jobs         |
-| `--sample <n>`   | Test only n random mutations         |
+| `--sample <n>`   | Test only n deterministic mutations  |
 | `--timeout <s>`  | Per-mutation timeout in seconds      |
 | `--html`         | Generate HTML report                 |
 | `--open`         | Open report in browser               |

@@ -103,8 +103,8 @@ pub struct Args {
     #[arg(short, long)]
     pub verbose: bool,
 
-    /// Test command to run (default: dart test)
-    #[arg(long, default_value = "dart test")]
+    /// Test command to run (default: dart test --reporter=compact)
+    #[arg(long, default_value = "dart test --reporter=compact")]
     pub test_command: String,
 
     /// Sample number of mutations to test (0 = all)
@@ -190,5 +190,32 @@ impl Args {
             AiProvider::OpenAI => std::env::var("OPENAI_API_KEY").ok(),
             AiProvider::Ollama | AiProvider::None => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+    use clap::Parser;
+
+    #[test]
+    fn default_test_command_uses_compact_dart_test() -> Result<(), clap::Error> {
+        let args = Args::try_parse_from(["dart_mutant"])?;
+        assert_eq!(args.test_command, "dart test --reporter=compact");
+        Ok(())
+    }
+
+    #[test]
+    fn custom_test_command_keeps_quoted_arguments() -> Result<(), clap::Error> {
+        let args = Args::try_parse_from([
+            "dart_mutant",
+            "--test-command",
+            "flutter test --plain-name 'roulette wheel'",
+        ])?;
+        assert_eq!(
+            args.test_command,
+            "flutter test --plain-name 'roulette wheel'"
+        );
+        Ok(())
     }
 }

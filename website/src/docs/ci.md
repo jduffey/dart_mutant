@@ -184,7 +184,7 @@ dart_mutant --incremental --base-ref origin/main
 For large codebases, test a subset for faster feedback:
 
 ```bash
-# Test 100 random mutations
+# Test 100 deterministic mutations
 dart_mutant --sample 100 --threshold 75
 ```
 

@@ -94,6 +94,22 @@ assert(value != null);  // Skipped (debug only)
 
 dart_mutant analyzes context to avoid useless mutations:
 
+## Coverage Filtering
+
+Use `--coverage-file` with an LCOV report to avoid executing mutants on lines
+your tests never cover:
+
+```bash
+dart test --coverage=coverage
+dart_mutant --coverage-file coverage/lcov.info
+```
+
+LCOV `SF:` paths can be package-relative, absolute, or temporary workspace
+paths. dart_mutant matches them back to discovered Dart files and marks mutants
+outside covered `DA:` lines as `NoCoverage` without running the test command.
+`NoCoverage` mutants stay visible in HTML, JSON, and AI reports but are excluded
+from the mutation score denominator.
+
 ### String Literals
 
 Only strings in meaningful positions are mutated:
@@ -160,7 +176,7 @@ dart_mutant --incremental --base-ref main
 For large codebases, sample mutations:
 
 ```bash
-# Test 100 random mutations for quick feedback
+# Test 100 deterministic mutations for quick feedback
 dart_mutant --sample 100
 ```
 

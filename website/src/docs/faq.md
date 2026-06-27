@@ -142,12 +142,17 @@ dart_mutant supports:
 
 ### Does it work with Flutter?
 
-Yes! dart_mutant runs `dart test` which works for Flutter packages. For Flutter app testing:
+Yes. The default command is `dart test --reporter=compact`, but Flutter
+packages can supply their own command:
 
 ```bash
 # Flutter test command
 dart_mutant --test-command "flutter test"
 ```
+
+Wrapper scripts can use per-mutant environment variables such as
+`DART_MUTANT_FILE`, `DART_MUTANT_LINE`, and `DART_MUTANT_OPERATOR` to route each
+mutant to a smaller targeted test.
 
 ### Why are some files excluded?
 
@@ -195,15 +200,22 @@ This usually means tests aren't actually testing the mutated code. Check:
 
 ### "Timeout" on every mutation
 
-Your test suite may be slow or have flaky tests:
+Your test suite may be slow, overloaded by parallel mutation jobs, or stuck in
+an infinite loop:
 
 ```bash
 # Increase timeout
 dart_mutant --timeout 60
 
+# Reduce concurrent Flutter compilations
+dart_mutant --parallel 1 --test-command "flutter test"
+
 # Run tests manually to check
 dart test
 ```
+
+Timeouts are reported separately from killed mutants. A timeout-heavy run should
+be investigated before treating the score as meaningful.
 
 ### Build errors on mutations
 

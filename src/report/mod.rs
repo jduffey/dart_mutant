@@ -4,6 +4,7 @@
 //! Uses the Toxic Lab theme from the dart_mutant website.
 
 mod css;
+mod junit;
 
 use crate::mutation::MutantStatus;
 use crate::runner::MutantTestResult;
@@ -39,6 +40,73 @@ impl MutantStatusDisplay for MutantStatus {
             Self::Timeout => "⏱️",
             Self::NoCoverage => "🚫",
             Self::Error | Self::Pending => "⚠️",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mutation::{Mutation, MutationOperator, SourceLocation};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn mutation_score_excludes_no_coverage() {
+        let results = vec![
+            result_with_status(MutantStatus::Killed, "killed"),
+            result_with_status(MutantStatus::Survived, "survived"),
+            result_with_status(MutantStatus::NoCoverage, "no-coverage"),
+        ];
+        let result = MutationResult::from_results(&results);
+        assert_eq!(result.no_coverage, 1);
+        assert!((result.mutation_score - 50.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn ai_report_does_not_call_timeout_only_run_all_killed() -> Result<()> {
+        let results = vec![result_with_status(MutantStatus::Timeout, "timeout")];
+        let result = MutationResult::from_results(&results);
+        let temp = tempfile::tempdir()?;
+        let report_path = temp.path().join("ai.md");
+
+        generate_ai_report(&result, &results, &report_path)?;
+
+        let report = std::fs::read_to_string(report_path)?;
+        assert!(!report.contains("All mutants were killed"));
+        assert!(report.contains("timed out"));
+        Ok(())
+    }
+
+    fn result_with_status(status: MutantStatus, id: &str) -> MutantTestResult {
+        MutantTestResult {
+            mutation: mutation(id),
+            status,
+            duration: Duration::ZERO,
+            output: None,
+            error: Some("test reason".to_owned()),
+        }
+    }
+
+    fn mutation(id: &str) -> Mutation {
+        Mutation {
+            id: id.to_owned(),
+            location: SourceLocation {
+                file: PathBuf::from("lib/calc.dart"),
+                start_line: 1,
+                start_col: 1,
+                end_line: 1,
+                end_col: 2,
+                byte_start: 0,
+                byte_end: 1,
+            },
+            operator: MutationOperator::Arithmetic,
+            original: "+".to_owned(),
+            mutated: "-".to_owned(),
+            description: "test".to_owned(),
+            replacements: vec!["-".to_owned()],
+            ai_suggested: false,
+            ai_confidence: None,
         }
     }
 }
@@ -412,6 +480,15 @@ pub fn generate_json_report(
     Ok(())
 }
 
+/// Generate a JUnit XML report for CI systems.
+pub fn generate_junit_report(
+    result: &MutationResult,
+    test_results: &[MutantTestResult],
+    output_path: &Path,
+) -> Result<()> {
+    junit::generate(result, test_results, output_path)
+}
+
 #[derive(Serialize)]
 struct JsonReport {
     #[serde(rename = "schemaVersion")]
@@ -515,7 +592,10 @@ fn json_status(status: MutantStatus) -> &'static str {
 fn json_status_reason(result: &MutantTestResult) -> Option<String> {
     if !matches!(
         result.status,
-        MutantStatus::Error | MutantStatus::Pending | MutantStatus::Timeout
+        MutantStatus::Error
+            | MutantStatus::Pending
+            | MutantStatus::Timeout
+            | MutantStatus::NoCoverage
     ) {
         return None;
     }
@@ -567,8 +647,10 @@ pub fn generate_ai_report(
         result.survived
     );
     let _ = writeln!(report, "- **Timeout**: {}", result.timeout);
+    let _ = writeln!(report, "- **No Coverage**: {}", result.no_coverage);
     let _ = writeln!(report, "- **Errors**: {}\n", result.errors);
 
+    append_timeout_warning(&mut report, result);
     append_error_section(&mut report, test_results);
 
     // Group survived mutants by file
@@ -582,7 +664,7 @@ pub fn generate_ai_report(
 
     if survived_by_file.is_empty() {
         report.push_str("## Result\n\n");
-        report.push_str("All mutants were killed. Test suite has excellent coverage.\n");
+        append_no_survivor_result(&mut report, result);
     } else {
         report.push_str("## Surviving Mutants (Action Required)\n\n");
         report.push_str("These mutations were NOT detected by tests. Each represents a potential bug your tests would miss.\n\n");
@@ -637,6 +719,47 @@ pub fn generate_ai_report(
     std::fs::write(output_path, report).context("Failed to write AI report")?;
 
     Ok(())
+}
+
+fn append_timeout_warning(report: &mut String, result: &MutationResult) {
+    if result.timeout == 0 {
+        return;
+    }
+    let detected = result.killed + result.timeout;
+    let rate = timeout_rate(result.timeout, detected);
+    let _ = writeln!(
+        report,
+        "> Warning: {} mutant(s) timed out ({:.1}% of detected mutants). \
+        Treat timeout-heavy runs as infrastructure-sensitive until verified.\n",
+        result.timeout, rate
+    );
+}
+
+fn timeout_rate(timeout: usize, detected: usize) -> f64 {
+    if detected == 0 {
+        0.0
+    } else {
+        (timeout as f64 / detected as f64) * 100.0
+    }
+}
+
+fn append_no_survivor_result(report: &mut String, result: &MutationResult) {
+    if result.timeout > 0 {
+        append_timeout_only_result(report, result);
+    } else if result.no_coverage > 0 || result.errors > 0 {
+        report.push_str("No mutants survived among executed tests. Review NoCoverage and runner errors before treating this run as complete.\n");
+    } else {
+        report.push_str("All mutants were killed. Test suite has excellent coverage.\n");
+    }
+}
+
+fn append_timeout_only_result(report: &mut String, result: &MutationResult) {
+    let _ = writeln!(
+        report,
+        "No mutants survived, but {} mutant(s) timed out. \
+        Timeouts are reported separately from killed mutants and should be investigated.",
+        result.timeout
+    );
 }
 
 fn append_error_section(report: &mut String, test_results: &[MutantTestResult]) {

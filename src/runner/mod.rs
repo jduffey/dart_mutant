@@ -3,18 +3,17 @@
 //! This module handles running tests against mutated code and collecting results.
 
 pub use crate::mutation::{MutantStatus, Mutation};
-use anyhow::{Context, Result};
+use crate::test_command::{MutantCommandContext, TestCommand};
+use anyhow::Result;
 use indicatif::ProgressBar;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-use tokio::process::Command;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::timeout;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, info, warn};
 
 /// RAII guard that restores a file to its original content on drop
 struct FileRestoreGuard {
@@ -76,6 +75,18 @@ pub struct MutantTestResult {
     pub error: Option<String>,
 }
 
+impl MutantTestResult {
+    pub(crate) fn no_coverage(mutation: Mutation) -> Self {
+        Self {
+            mutation,
+            status: MutantStatus::NoCoverage,
+            duration: Duration::ZERO,
+            output: None,
+            error: Some("Line was not covered by the supplied LCOV file".to_owned()),
+        }
+    }
+}
+
 /// Type alias for per-file locks to prevent concurrent mutations on same file
 type FileLocks = Arc<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>;
 
@@ -105,18 +116,23 @@ pub enum BaselineStatus {
 /// Implements [RUNNER-BASELINE]. Mutation scores are meaningless when the suite
 /// already fails on unmutated code (every mutant would appear "killed"), so
 /// callers MUST abort when this returns [`BaselineStatus::Failing`].
-pub async fn verify_baseline(project_path: &Path, timeout_secs: u64) -> Result<BaselineStatus> {
+pub async fn verify_baseline(
+    project_path: &Path,
+    timeout_secs: u64,
+    test_command: &TestCommand,
+) -> Result<BaselineStatus> {
     info!(project = %project_path.display(), timeout_secs, "verifying baseline test suite");
     let timeout_duration = Duration::from_secs(timeout_secs);
-    match timeout(timeout_duration, run_dart_test(project_path)).await {
-        Ok(Ok((0, _, _))) => {
+    match timeout(timeout_duration, test_command.run(project_path, None)).await {
+        Ok(Ok(output)) if output.exit_code == 0 => {
             info!("baseline passed — proceeding with mutation testing");
             Ok(BaselineStatus::Passing)
         }
-        Ok(Ok((exit_code, stdout, stderr))) => {
+        Ok(Ok(output)) => {
+            let exit_code = output.exit_code;
             warn!(exit_code, "baseline test suite failed on unmutated code");
             Ok(BaselineStatus::Failing {
-                details: format!("{stdout}{stderr}"),
+                details: format!("{}{}", output.stdout, output.stderr),
             })
         }
         Ok(Err(error)) => Err(error),
@@ -137,6 +153,7 @@ pub async fn verify_baseline(project_path: &Path, timeout_secs: u64) -> Result<B
 pub async fn run_mutation_tests(
     project_path: &Path,
     mutations: &[Mutation],
+    test_command: &TestCommand,
     parallel_jobs: usize,
     timeout_secs: u64,
     progress: ProgressBar,
@@ -151,6 +168,7 @@ pub async fn run_mutation_tests(
     );
     let semaphore = Arc::new(Semaphore::new(parallel_jobs));
     let project_path = Arc::new(project_path.to_path_buf());
+    let test_command = Arc::new(test_command.clone());
     let timeout_duration = Duration::from_secs(timeout_secs);
 
     // Per-file locks to prevent concurrent mutations on the same file
@@ -164,6 +182,7 @@ pub async fn run_mutation_tests(
             let mutation = mutation.clone();
             let semaphore = semaphore.clone();
             let project_path = project_path.clone();
+            let test_command = test_command.clone();
             let progress = progress.clone();
             let progress_stats = progress_stats.clone();
             let file_locks = file_locks.clone();
@@ -183,7 +202,9 @@ pub async fn run_mutation_tests(
                 let file_lock = get_file_lock(&file_locks, &mutation.location.file).await;
                 let _file_guard = file_lock.lock().await;
 
-                let result = test_single_mutation(&project_path, &mutation, timeout_duration).await;
+                let result =
+                    test_single_mutation(&project_path, &mutation, &test_command, timeout_duration)
+                        .await;
 
                 update_progress(&progress_stats, &progress, result.status, verbose_progress);
 
@@ -235,6 +256,7 @@ fn format_progress_update(
 async fn test_single_mutation(
     project_path: &Path,
     mutation: &Mutation,
+    test_command: &TestCommand,
     timeout_duration: Duration,
 ) -> MutantTestResult {
     let start = Instant::now();
@@ -284,20 +306,28 @@ async fn test_single_mutation(
         };
     }
 
-    // Run the test command
-    let test_result = timeout(timeout_duration, run_dart_test(project_path)).await;
+    let context = MutantCommandContext::new(project_path, mutation);
+    let test_result = timeout(
+        timeout_duration,
+        test_command.run(project_path, Some(&context)),
+    )
+    .await;
 
     // File will be restored by _restore_guard when it goes out of scope
 
     // Interpret the result
     let (status, output, error) = match test_result {
-        Ok(Ok((exit_code, stdout, stderr))) => {
-            if exit_code == 0 {
+        Ok(Ok(output)) => {
+            if output.exit_code == 0 {
                 // Tests passed - mutation survived (bad!)
-                (MutantStatus::Survived, Some(stdout), None)
+                (MutantStatus::Survived, Some(output.stdout), None)
             } else {
                 // Tests failed - mutation killed (good!)
-                (MutantStatus::Killed, Some(stdout), Some(stderr))
+                (
+                    MutantStatus::Killed,
+                    Some(output.stdout),
+                    Some(output.stderr),
+                )
             }
         }
         Ok(Err(e)) => (MutantStatus::Error, None, Some(e.to_string())),
@@ -330,26 +360,6 @@ async fn test_single_mutation(
         output,
         error,
     }
-}
-
-/// Run `dart test` and return (exit_code, stdout, stderr)
-async fn run_dart_test(project_path: &Path) -> Result<(i32, String, String)> {
-    trace!(project = %project_path.display(), "spawning `dart test`");
-    let output = Command::new("dart")
-        .arg("test")
-        .arg("--reporter=compact")
-        .current_dir(project_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await
-        .context("Failed to run dart test")?;
-
-    let exit_code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    Ok((exit_code, stdout, stderr))
 }
 
 #[cfg(test)]
@@ -405,6 +415,28 @@ mod tests {
         }
     }
 
+    fn create_mutation_at(file: &Path, id: &str, line: usize) -> Mutation {
+        Mutation {
+            id: id.to_string(),
+            location: SourceLocation {
+                file: file.to_path_buf(),
+                start_line: line,
+                start_col: 2,
+                end_line: line,
+                end_col: 3,
+                byte_start: 1,
+                byte_end: 2,
+            },
+            operator: MutationOperator::Arithmetic,
+            original: "+".to_string(),
+            mutated: "-".to_string(),
+            description: format!("mutation {}", id),
+            replacements: vec!["-".to_string()],
+            ai_suggested: false,
+            ai_confidence: None,
+        }
+    }
+
     #[test]
     fn test_mutation_creation() {
         let mutation = create_test_mutation();
@@ -434,6 +466,65 @@ mod tests {
             third,
             "Mutants tested: 3/505; Survived: 1; Timeout: 1; Killed: 1"
         );
+    }
+
+    #[tokio::test]
+    async fn custom_test_command_is_used_for_mutants() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("calc.dart");
+        std::fs::write(&file, "a+b")?;
+        let command = TestCommand::parse("sh -c 'printf custom > marker.txt'")?;
+
+        let results = run_mutation_tests(
+            temp.path(),
+            &[create_mutation_at(&file, "custom-command", 1)],
+            &command,
+            1,
+            5,
+            ProgressBar::hidden(),
+            false,
+        )
+        .await?;
+
+        assert_eq!(results[0].status, MutantStatus::Survived);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("marker.txt"))?,
+            "custom"
+        );
+        assert_eq!(std::fs::read_to_string(file)?, "a+b");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mutant_environment_variables_are_passed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let lib_dir = temp.path().join("lib");
+        std::fs::create_dir(&lib_dir)?;
+        let file = lib_dir.join("calc.dart");
+        std::fs::write(&file, "a+b")?;
+        let command = TestCommand::parse(env_capture_command())?;
+
+        run_mutation_tests(
+            temp.path(),
+            &[create_mutation_at(&file, "env-mutant", 9)],
+            &command,
+            1,
+            5,
+            ProgressBar::hidden(),
+            false,
+        )
+        .await?;
+
+        let captured = std::fs::read_to_string(temp.path().join("env.txt"))?;
+        assert_eq!(
+            captured,
+            "env-mutant|lib/calc.dart|9|2|Arithmetic Operator|+|-"
+        );
+        Ok(())
+    }
+
+    fn env_capture_command() -> &'static str {
+        r#"sh -c 'printf "%s|%s|%s|%s|%s|%s|%s" "$DART_MUTANT_ID" "$DART_MUTANT_FILE" "$DART_MUTANT_LINE" "$DART_MUTANT_COLUMN" "$DART_MUTANT_OPERATOR" "$DART_MUTANT_ORIGINAL" "$DART_MUTANT_REPLACEMENT" > env.txt'"#
     }
 
     #[tokio::test]

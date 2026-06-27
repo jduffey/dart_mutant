@@ -44,7 +44,22 @@ A mutation causes a **timeout** when tests don't complete within the time limit.
 ⏱ Timeout: while(i < n) → while(true)
 ```
 
-Timeouts usually indicate infinite loops. **Timeouts count as killed** since they represent detectable bugs.
+Timeouts often indicate infinite loops, but in Flutter app packages they can
+also indicate overloaded test infrastructure. **Timeouts count in the existing
+mutation score**, but they are reported separately and timeout-heavy runs should
+be investigated before treating the score as healthy.
+
+### NoCoverage
+
+A mutation is **NoCoverage** when `--coverage-file` is supplied and the mutant's
+line is not covered by the LCOV data.
+
+```
+🚫 NoCoverage: lib/cart.dart:42
+```
+
+NoCoverage mutants are not executed and are excluded from the mutation score.
+They show where code coverage prevents mutation testing from making a claim.
 
 ### Error
 
@@ -62,8 +77,10 @@ A mutation causes an **error** when the code fails to compile or crashes before 
 The mutation score measures your test suite's fault-detection capability:
 
 ```
-Mutation Score = Killed / (Killed + Survived)
+Mutation Score = (Killed + Timeout) / (Killed + Timeout + Survived)
 ```
+
+Errors and NoCoverage mutants are excluded from the denominator.
 
 ### Interpreting Scores
 

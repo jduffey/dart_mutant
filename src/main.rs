@@ -4,19 +4,26 @@
 
 mod ai;
 mod cli;
+mod coverage;
+mod execution_plan;
 mod mutation;
 mod parser;
 mod report;
 mod runner;
+mod summary;
+mod test_command;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use cli::Args;
 use colored::Colorize;
+use execution_plan::MutationExecutionPlan;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use report::MutationResult;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use summary::print_summary;
+use test_command::TestCommand;
 use tracing::{info, warn};
 
 #[tokio::main]
@@ -127,8 +134,10 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
         path = %args.path.display(),
         parallel = args.parallel,
         timeout_secs = args.timeout,
+        test_command = %args.test_command,
         "starting mutation testing run"
     );
+    let test_command = TestCommand::parse(&args.test_command)?;
 
     // Step 1: Discover Dart files
     let discover_pb = create_spinner(&multi_progress, "Discovering Dart files...");
@@ -204,28 +213,44 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
         return Ok(MutationResult::default());
     }
 
+    let needs_project_root = args.coverage_file.is_some() || !args.dry_run;
+    let project_root = resolve_project_root_if_needed(args, needs_project_root)?;
+    let execution_plan =
+        MutationExecutionPlan::create(&all_mutations, args, &dart_files, project_root.as_deref())?;
+
     // Apply sampling if requested
     let mutations_to_test = if let Some(sample_size) = args.sample {
-        let sampled = mutation::sample_mutations(&all_mutations, sample_size);
+        let sampled = execution_plan.sample(Some(sample_size));
         info!(
             requested = sample_size,
             sampled = sampled.len(),
-            total = all_mutations.len(),
+            total = execution_plan.covered.len(),
             "sampled mutations"
         );
         sampled
     } else {
-        all_mutations.clone()
+        execution_plan.sample(None)
     };
     info!(
         count = mutations_to_test.len(),
+        no_coverage = execution_plan.no_coverage_results.len(),
         "mutations selected for testing"
     );
 
     // Step 3: Run mutation tests (or skip in dry-run mode)
-    let results = if args.dry_run {
+    let mut results = if args.dry_run {
         println!("\n{} Dry run mode - skipping test execution", "ℹ".cyan());
-        println!("  {} mutations would be tested\n", mutations_to_test.len());
+        println!(
+            "  {} covered mutations would be tested",
+            mutations_to_test.len()
+        );
+        if !execution_plan.no_coverage_results.is_empty() {
+            println!(
+                "  {} mutations would be reported as NoCoverage",
+                execution_plan.no_coverage_results.len()
+            );
+        }
+        println!();
 
         // Print first few mutations as preview
         for (i, m) in mutations_to_test.iter().take(10).enumerate() {
@@ -246,10 +271,11 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
             println!("  ... and {} more", mutations_to_test.len() - 10);
         }
 
-        // Return empty results for dry run
-        vec![]
+        Vec::new()
     } else {
-        let project_root = resolve_project_root(&args.path)?;
+        let project_root = project_root
+            .as_ref()
+            .context("Project root was not resolved")?;
         tracing::info!(
             path = %args.path.display(),
             project_root = %project_root.display(),
@@ -259,7 +285,7 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
 
         // Pre-flight: confirm the suite is green before mutating anything.
         // A red baseline would make every mutant look "killed" (a false 100%).
-        verify_baseline_or_bail(&project_root, args.timeout, &multi_progress).await?;
+        verify_baseline_or_bail(project_root, args.timeout, &test_command, &multi_progress).await?;
 
         let test_pb = create_progress_bar(
             &multi_progress,
@@ -268,8 +294,9 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
         );
 
         let results = runner::run_mutation_tests(
-            &project_root,
+            project_root,
             &mutations_to_test,
+            &test_command,
             args.parallel,
             args.timeout,
             test_pb.clone(),
@@ -285,6 +312,7 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
 
         results
     };
+    results.extend(execution_plan.no_coverage_results);
 
     // Step 4: Generate reports
     let report_pb = create_spinner(&multi_progress, "Generating reports...");
@@ -306,6 +334,11 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
         report::generate_json_report(&mutation_result, &results, &json_path)?;
     }
 
+    if args.junit {
+        let junit_path = args.output.join("junit.xml");
+        report::generate_junit_report(&mutation_result, &results, &junit_path)?;
+    }
+
     if args.ai_report {
         let ai_path = args.output.join("mutation-report-ai.md");
         report::generate_ai_report(&mutation_result, &results, &ai_path)?;
@@ -316,13 +349,22 @@ async fn run_mutation_testing(args: &Args) -> Result<MutationResult> {
     Ok(mutation_result)
 }
 
+fn resolve_project_root_if_needed(args: &Args, needed: bool) -> Result<Option<PathBuf>> {
+    needed.then(|| resolve_project_root(&args.path)).transpose()
+}
+
 /// Verify a green baseline before mutating, aborting the run if it is red.
 ///
 /// Implements [RUNNER-BASELINE]: a failing unmutated suite makes every mutant
 /// appear killed, so we refuse to produce a (bogus) mutation score.
-async fn verify_baseline_or_bail(path: &Path, timeout: u64, mp: &MultiProgress) -> Result<()> {
+async fn verify_baseline_or_bail(
+    path: &Path,
+    timeout: u64,
+    test_command: &TestCommand,
+    mp: &MultiProgress,
+) -> Result<()> {
     let pb = create_spinner(mp, "Verifying baseline (running unmutated tests)...");
-    let status = runner::verify_baseline(path, timeout).await?;
+    let status = runner::verify_baseline(path, timeout, test_command).await?;
     match status {
         runner::BaselineStatus::Passing => {
             pb.finish_with_message(format!("{} Baseline passed", "✓".green()));
@@ -394,88 +436,4 @@ fn create_progress_bar(mp: &MultiProgress, len: u64, message: &str) -> ProgressB
     );
     pb.set_message(message.to_string());
     pb
-}
-
-fn print_summary(result: &MutationResult, duration: std::time::Duration) {
-    println!("\n{}", "═".repeat(70).bright_cyan());
-    println!(
-        "{}",
-        "                        MUTATION TESTING RESULTS                        "
-            .bright_white()
-            .bold()
-    );
-    println!("{}\n", "═".repeat(70).bright_cyan());
-
-    // Score display with color based on threshold
-    let score_color = if result.mutation_score >= 80.0 {
-        "green"
-    } else if result.mutation_score >= 60.0 {
-        "yellow"
-    } else {
-        "red"
-    };
-
-    let score_bar = create_score_bar(result.mutation_score);
-    println!("  Mutation Score: {}", score_bar);
-    let score_text = format_score_percentage(result.mutation_score);
-    println!(
-        "  {}\n",
-        colorize_score_percentage(&score_text, score_color)
-    );
-
-    println!("  {} Killed:      {}", "●".green(), result.killed);
-    println!("  {} Survived:    {}", "●".red(), result.survived);
-    println!("  {} Timeout:     {}", "●".yellow(), result.timeout);
-    println!("  {} No Coverage: {}", "●".dimmed(), result.no_coverage);
-    println!("  {} Errors:      {}\n", "●".magenta(), result.errors);
-
-    println!(
-        "  Total Mutants: {}",
-        result.total.to_string().bright_white()
-    );
-    println!(
-        "  Time Elapsed:  {}\n",
-        format!("{:.2}s", duration.as_secs_f64()).bright_white()
-    );
-
-    println!("{}", "═".repeat(70).bright_cyan());
-}
-
-fn create_score_bar(score: f64) -> String {
-    let width = 40;
-    let filled = ((score / 100.0) * width as f64) as usize;
-    let empty = width - filled;
-
-    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(empty));
-
-    if score >= 80.0 {
-        bar.green().to_string()
-    } else if score >= 60.0 {
-        bar.yellow().to_string()
-    } else {
-        bar.red().to_string()
-    }
-}
-
-fn format_score_percentage(score: f64) -> String {
-    format!("{score:.2}%")
-}
-
-fn colorize_score_percentage(score_text: &str, score_color: &str) -> colored::ColoredString {
-    match score_color {
-        "green" => score_text.green(),
-        "yellow" => score_text.yellow(),
-        _ => score_text.red(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn format_score_percentage_for_thirteen_of_sixteen_is_81_25_percent() {
-        let score = (13.0 / 16.0) * 100.0;
-        assert_eq!(format_score_percentage(score), "81.25%");
-    }
 }

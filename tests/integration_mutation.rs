@@ -466,6 +466,12 @@ mod mutation_coverage {
             ("!", vec!["<remove assertion>"]),
             ("!= null", vec!["true"]),
             ("== null", vec!["false"]),
+            // Collection
+            (".isEmpty", vec![".isNotEmpty"]),
+            (".isNotEmpty", vec![".isEmpty"]),
+            (".first", vec![".last"]),
+            (".last", vec![".first"]),
+            (".add(", vec!["<remove call>"]),
         ];
 
         // Verify we know about all major operator types

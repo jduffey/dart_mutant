@@ -169,6 +169,7 @@ fn find_mutations_in_node(
     let node_kind = node.kind();
     find_null_aware_access_mutation(&node, source, file_path, mutations);
     find_null_assertion_mutation(&node, source, file_path, mutations);
+    find_collection_access_mutation(&node, source, file_path, mutations);
 
     // Match different node types for mutation opportunities
     match node_kind {
@@ -256,8 +257,16 @@ fn find_method_call_removal_mutation(
         node.start_position().column + 1,
         get_node_text(node, source).to_owned(),
         String::new(),
-        MutationOperator::MethodCallRemoval,
+        removal_operator(node, source),
     ));
+}
+
+fn removal_operator(node: &Node<'_>, source: &str) -> MutationOperator {
+    if get_node_text(node, source).contains(".add(") {
+        MutationOperator::CollectionAddRemoval
+    } else {
+        MutationOperator::MethodCallRemoval
+    }
 }
 
 /// Returns `true` when `node` is an expression statement whose value is
@@ -605,6 +614,66 @@ fn child_contains(node: &Node<'_>, source: &str, child_index: usize, needle: &st
         .is_some_and(|child| get_node_text(&child, source).contains(needle))
 }
 
+fn find_collection_access_mutation(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    let text = get_node_text(node, source);
+    let Some((original, replacement, operator)) = collection_access_replacement(text) else {
+        return;
+    };
+    if has_child_containing_any(node, source, COLLECTION_ACCESS_MARKERS) {
+        return;
+    }
+    mutations.push(Mutation::new(
+        file_path.to_path_buf(),
+        node.start_byte(),
+        node.end_byte(),
+        node.start_position().row + 1,
+        node.start_position().column + 1,
+        text.to_owned(),
+        text.replace(original, replacement),
+        operator,
+    ));
+}
+
+const COLLECTION_ACCESS_MARKERS: &[&str] = &[".isEmpty", ".isNotEmpty", ".first", ".last"];
+
+fn collection_access_replacement(
+    text: &str,
+) -> Option<(&'static str, &'static str, MutationOperator)> {
+    if text.contains(".isEmpty") {
+        Some((
+            ".isEmpty",
+            ".isNotEmpty",
+            MutationOperator::CollectionEmptyCheck,
+        ))
+    } else if text.contains(".isNotEmpty") {
+        Some((
+            ".isNotEmpty",
+            ".isEmpty",
+            MutationOperator::CollectionNotEmptyCheck,
+        ))
+    } else if text.contains(".first") && !text.contains(".firstWhere") {
+        Some((".first", ".last", MutationOperator::CollectionFirstToLast))
+    } else if text.contains(".last") && !text.contains(".lastWhere") {
+        Some((".last", ".first", MutationOperator::CollectionLastToFirst))
+    } else {
+        None
+    }
+}
+
+fn has_child_containing_any(node: &Node<'_>, source: &str, needles: &[&str]) -> bool {
+    (0..node.child_count()).any(|i| {
+        node.child(i).is_some_and(|child| {
+            let text = get_node_text(&child, source);
+            needles.iter().any(|needle| text.contains(needle))
+        })
+    })
+}
+
 fn find_null_assertion_mutation(
     node: &Node<'_>,
     source: &str,
@@ -853,6 +922,12 @@ mod tests {
                 var length = value?.length;
                 var hasValue = value != null;
                 var missingValue = value == null;
+                var items = [a, b];
+                var emptyItems = items.isEmpty;
+                var nonEmptyItems = items.isNotEmpty;
+                var firstItem = items.first;
+                var lastItem = items.last;
+                items.add(a);
                 if (a > 0) {
                   return 1;
                 }
@@ -976,6 +1051,26 @@ mod tests {
         ));
         assert!(has_operator(&mutations, MutationOperator::NullCheckToTrue));
         assert!(has_operator(&mutations, MutationOperator::NullCheckToFalse));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::CollectionEmptyCheck
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::CollectionNotEmptyCheck
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::CollectionFirstToLast
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::CollectionLastToFirst
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::CollectionAddRemoval
+        ));
         assert!(has_operator(
             &mutations,
             MutationOperator::ControlFlowIfConditionTrue

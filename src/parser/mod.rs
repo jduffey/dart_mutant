@@ -334,18 +334,22 @@ fn find_comparison_mutations(
             "<" => vec![
                 ("<=", MutationOperator::ComparisonLtToLte),
                 (">", MutationOperator::ComparisonLtToGt),
+                (">=", MutationOperator::ComparisonLtToGte),
             ],
             "<=" => vec![
                 ("<", MutationOperator::ComparisonLteToLt),
                 (">", MutationOperator::ComparisonLteToGt),
+                (">=", MutationOperator::ComparisonLteToGte),
             ],
             ">" => vec![
                 (">=", MutationOperator::ComparisonGtToGte),
                 ("<", MutationOperator::ComparisonGtToLt),
+                ("<=", MutationOperator::ComparisonGtToLte),
             ],
             ">=" => vec![
                 (">", MutationOperator::ComparisonGteToGt),
                 ("<", MutationOperator::ComparisonGteToLt),
+                ("<=", MutationOperator::ComparisonGteToLte),
             ],
             "==" => vec![("!=", MutationOperator::ComparisonEqToNeq)],
             "!=" => vec![("==", MutationOperator::ComparisonNeqToEq)],
@@ -754,7 +758,15 @@ mod tests {
         ));
         assert!(has_operator(
             &mutations,
+            MutationOperator::ComparisonLtToGte
+        ));
+        assert!(has_operator(
+            &mutations,
             MutationOperator::ComparisonLteToLt
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::ComparisonLteToGte
         ));
         assert!(has_operator(
             &mutations,
@@ -762,7 +774,15 @@ mod tests {
         ));
         assert!(has_operator(
             &mutations,
+            MutationOperator::ComparisonGtToLte
+        ));
+        assert!(has_operator(
+            &mutations,
             MutationOperator::ComparisonGteToGt
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::ComparisonGteToLte
         ));
         assert!(has_operator(
             &mutations,

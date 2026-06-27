@@ -463,6 +463,9 @@ mod mutation_coverage {
             // Null safety
             ("??", vec!["<left operand only>"]),
             ("?.", vec!["."]),
+            ("!", vec!["<remove assertion>"]),
+            ("!= null", vec!["true"]),
+            ("== null", vec!["false"]),
         ];
 
         // Verify we know about all major operator types

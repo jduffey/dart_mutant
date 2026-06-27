@@ -167,6 +167,8 @@ fn find_mutations_in_node(
     mutations: &mut Vec<Mutation>,
 ) {
     let node_kind = node.kind();
+    find_null_aware_access_mutation(&node, source, file_path, mutations);
+    find_null_assertion_mutation(&node, source, file_path, mutations);
 
     // Match different node types for mutation opportunities
     match node_kind {
@@ -200,10 +202,6 @@ fn find_mutations_in_node(
         // Null-aware operators
         "if_null_expression" => {
             find_null_coalescing_mutation(&node, source, file_path, mutations);
-        }
-
-        "conditional_member_access" => {
-            find_null_aware_access_mutation(&node, source, file_path, mutations);
         }
 
         // If statements
@@ -360,6 +358,7 @@ fn find_comparison_mutations(
             _ => continue,
         };
 
+        find_null_check_mutation(node, source, file_path, mutations, text);
         for (replacement, operator) in replacements {
             mutations.push(Mutation::new(
                 file_path.to_path_buf(),
@@ -372,6 +371,48 @@ fn find_comparison_mutations(
                 operator,
             ));
         }
+    }
+}
+
+fn find_null_check_mutation(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+    operator_text: &str,
+) {
+    if !comparison_has_null_operand(node, source) {
+        return;
+    }
+    if let Some((replacement, operator)) = null_check_replacement(operator_text) {
+        mutations.push(Mutation::new(
+            file_path.to_path_buf(),
+            node.start_byte(),
+            node.end_byte(),
+            node.start_position().row + 1,
+            node.start_position().column + 1,
+            get_node_text(node, source).to_owned(),
+            replacement.to_owned(),
+            operator,
+        ));
+    }
+}
+
+fn comparison_has_null_operand(node: &Node<'_>, source: &str) -> bool {
+    get_node_text(node, source)
+        .split(is_dart_token_separator)
+        .any(|token| token == "null")
+}
+
+fn is_dart_token_separator(ch: char) -> bool {
+    !ch.is_ascii_alphanumeric() && ch != '_'
+}
+
+fn null_check_replacement(operator_text: &str) -> Option<(&'static str, MutationOperator)> {
+    match operator_text {
+        "!=" => Some(("true", MutationOperator::NullCheckToTrue)),
+        "==" => Some(("false", MutationOperator::NullCheckToFalse)),
+        _ => None,
     }
 }
 
@@ -538,7 +579,7 @@ fn find_null_aware_access_mutation(
     let text = get_node_text(node, source);
 
     // x?.y -> x.y
-    if text.contains("?.") {
+    if is_minimal_null_aware_access_node(node, source, text) {
         let replacement = text.replace("?.", ".");
         mutations.push(Mutation::new(
             file_path.to_path_buf(),
@@ -551,6 +592,58 @@ fn find_null_aware_access_mutation(
             MutationOperator::NullAwareAccessRemoval,
         ));
     }
+}
+
+fn is_minimal_null_aware_access_node(node: &Node<'_>, source: &str, text: &str) -> bool {
+    text.contains("?.")
+        && node.kind() != "string_literal"
+        && !(0..node.child_count()).any(|i| child_contains(node, source, i, "?."))
+}
+
+fn child_contains(node: &Node<'_>, source: &str, child_index: usize, needle: &str) -> bool {
+    node.child(child_index)
+        .is_some_and(|child| get_node_text(&child, source).contains(needle))
+}
+
+fn find_null_assertion_mutation(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    let text = get_node_text(node, source);
+    if let Some(replacement) = minimal_null_assertion_replacement(node, source, text) {
+        mutations.push(Mutation::new(
+            file_path.to_path_buf(),
+            node.start_byte(),
+            node.end_byte(),
+            node.start_position().row + 1,
+            node.start_position().column + 1,
+            text.to_owned(),
+            replacement.to_owned(),
+            MutationOperator::NullAssertionRemoval,
+        ));
+    }
+}
+
+fn minimal_null_assertion_replacement<'a>(
+    node: &Node<'_>,
+    source: &str,
+    text: &'a str,
+) -> Option<&'a str> {
+    text.strip_suffix('!').filter(|replacement| {
+        !replacement.is_empty()
+            && !text.starts_with('!')
+            && node.kind() != "selector"
+            && !(0..node.child_count()).any(|i| child_has_assertion_expression(node, source, i))
+    })
+}
+
+fn child_has_assertion_expression(node: &Node<'_>, source: &str, child_index: usize) -> bool {
+    node.child(child_index).is_some_and(|child| {
+        let child_text = get_node_text(&child, source);
+        child_text.ends_with('!') && child_text != "!"
+    })
 }
 
 fn find_if_statement_mutations(
@@ -758,6 +851,8 @@ mod tests {
                 var lie = false;
                 var fallback = value ?? 'fallback';
                 var length = value?.length;
+                var hasValue = value != null;
+                var missingValue = value == null;
                 if (a > 0) {
                   return 1;
                 }
@@ -871,6 +966,16 @@ mod tests {
             &mutations,
             MutationOperator::NullCoalescingRemoval
         ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::NullAwareAccessRemoval
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::NullAssertionRemoval
+        ));
+        assert!(has_operator(&mutations, MutationOperator::NullCheckToTrue));
+        assert!(has_operator(&mutations, MutationOperator::NullCheckToFalse));
         assert!(has_operator(
             &mutations,
             MutationOperator::ControlFlowIfConditionTrue

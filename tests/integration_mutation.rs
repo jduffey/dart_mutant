@@ -455,6 +455,11 @@ mod mutation_coverage {
             // Unary
             ("++", vec!["--"]),
             ("--", vec!["++"]),
+            // Assignment
+            ("+=", vec!["-="]),
+            ("-=", vec!["+="]),
+            ("*=", vec!["/="]),
+            ("/=", vec!["*="]),
             // Null safety
             ("??", vec!["<left operand only>"]),
             ("?.", vec!["."]),

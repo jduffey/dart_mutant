@@ -188,6 +188,10 @@ fn find_mutations_in_node(
             find_unary_mutations(&node, source, file_path, mutations);
         }
 
+        "assignment_expression" => {
+            find_assignment_mutations(&node, source, file_path, mutations);
+        }
+
         // Boolean literals
         "true" | "false" => {
             mutations.push(create_boolean_mutation(&node, source, file_path));
@@ -448,6 +452,35 @@ fn find_unary_mutations(
             text.to_owned(),
             replacement,
             MutationOperator::UnaryDecrementToIncrement,
+        ));
+    }
+}
+
+fn find_assignment_mutations(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        let text = get_node_text(&child, source);
+        let (replacement, operator) = match text {
+            "+=" => ("-=", MutationOperator::AssignmentAddToSub),
+            "-=" => ("+=", MutationOperator::AssignmentSubToAdd),
+            "*=" => ("/=", MutationOperator::AssignmentMulToDiv),
+            "/=" => ("*=", MutationOperator::AssignmentDivToMul),
+            _ => continue,
+        };
+        mutations.push(Mutation::new(
+            file_path.to_path_buf(),
+            child.start_byte(),
+            child.end_byte(),
+            child.start_position().row + 1,
+            child.start_position().column + 1,
+            text.to_owned(),
+            replacement.to_owned(),
+            operator,
         ));
     }
 }
@@ -717,6 +750,10 @@ mod tests {
                 var negated = !flag;
                 ++a;
                 b--;
+                sum += a;
+                diff -= b;
+                prod *= a;
+                div /= b;
                 var truth = true;
                 var lie = false;
                 var fallback = value ?? 'fallback';
@@ -805,6 +842,22 @@ mod tests {
         assert!(has_operator(
             &mutations,
             MutationOperator::UnaryDecrementToIncrement
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::AssignmentAddToSub
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::AssignmentSubToAdd
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::AssignmentMulToDiv
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::AssignmentDivToMul
         ));
         assert!(has_operator(
             &mutations,

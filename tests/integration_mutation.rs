@@ -430,6 +430,48 @@ int increment(int n) {
             // The test runner will catch runtime errors
         }
     }
+
+    #[test]
+    fn statement_and_async_mutations_are_syntactically_valid() {
+        let mutations = vec![
+            (
+                "void test() { while (true) { break; } }",
+                "void test() { while (true) {  } }",
+            ),
+            (
+                "void test() { while (true) { continue; } }",
+                "void test() { while (true) {  } }",
+            ),
+            ("void test() { return; }", "void test() {  }"),
+            (
+                "void test(bool flag) { if (flag) { return; } else { return; } }",
+                "void test(bool flag) { if (flag) { return; }  }",
+            ),
+            (
+                "Future<int> test() async { return await Future.value(1); }",
+                "Future<int> test() async { return Future.value(1); }",
+            ),
+            (
+                "Future<int> test() async { return await Future.value(1); }",
+                "Future<int> test() async { return await Future.error(1); }",
+            ),
+        ];
+
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_dart::language())
+            .expect("Should load Dart grammar");
+
+        for (original, mutated) in mutations {
+            let tree = parser.parse(mutated, None).expect("Should parse source");
+            assert!(
+                !tree.root_node().has_error(),
+                "Mutation '{}' -> '{}' should remain syntactically valid",
+                original,
+                mutated
+            );
+        }
+    }
 }
 
 mod mutation_coverage {
@@ -478,6 +520,14 @@ mod mutation_coverage {
             (".first", vec![".last"]),
             (".last", vec![".first"]),
             (".add(", vec!["<remove call>"]),
+            // Control flow
+            ("else", vec!["<remove branch>"]),
+            ("break;", vec!["<remove statement>"]),
+            ("continue;", vec!["<remove statement>"]),
+            ("return;", vec!["<remove statement>"]),
+            // Async
+            ("await", vec!["<remove await>"]),
+            ("Future.value(", vec!["Future.error("]),
         ];
 
         // Verify we know about all major operator types

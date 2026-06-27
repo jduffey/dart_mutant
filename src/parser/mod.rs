@@ -170,6 +170,7 @@ fn find_mutations_in_node(
     find_null_aware_access_mutation(&node, source, file_path, mutations);
     find_null_assertion_mutation(&node, source, file_path, mutations);
     find_collection_access_mutation(&node, source, file_path, mutations);
+    find_future_value_mutation(&node, source, file_path, mutations);
 
     // Match different node types for mutation opportunities
     match node_kind {
@@ -193,6 +194,34 @@ fn find_mutations_in_node(
 
         "assignment_expression" => {
             find_assignment_mutations(&node, source, file_path, mutations);
+        }
+
+        "await_expression" => {
+            find_await_removal_mutation(&node, source, file_path, mutations);
+        }
+
+        "break_statement" => {
+            find_block_statement_removal_mutation(
+                &node,
+                source,
+                file_path,
+                mutations,
+                MutationOperator::ControlFlowBreakRemoval,
+            );
+        }
+
+        "continue_statement" => {
+            find_block_statement_removal_mutation(
+                &node,
+                source,
+                file_path,
+                mutations,
+                MutationOperator::ControlFlowContinueRemoval,
+            );
+        }
+
+        "return_statement" => {
+            find_return_removal_mutation(&node, source, file_path, mutations);
         }
 
         // Boolean literals
@@ -795,12 +824,42 @@ fn child_has_assertion_expression(node: &Node<'_>, source: &str, child_index: us
     })
 }
 
+fn find_future_value_mutation(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    let text = get_node_text(node, source);
+    if !is_minimal_future_value_node(node, source, text) {
+        return;
+    }
+    push_node_text_mutation(
+        node,
+        text,
+        file_path,
+        text.replacen(FUTURE_VALUE_MARKER, "Future.error(", 1),
+        MutationOperator::AsyncFutureValueToError,
+        mutations,
+    );
+}
+
+const FUTURE_VALUE_MARKER: &str = "Future.value(";
+
+fn is_minimal_future_value_node(node: &Node<'_>, source: &str, text: &str) -> bool {
+    text.contains(FUTURE_VALUE_MARKER)
+        && node.kind() != "string_literal"
+        && !has_child_containing_any(node, source, &[FUTURE_VALUE_MARKER])
+}
+
 fn find_if_statement_mutations(
     node: &Node<'_>,
     source: &str,
     file_path: &Path,
     mutations: &mut Vec<Mutation>,
 ) {
+    find_else_branch_removal_mutation(node, source, file_path, mutations);
+
     // Find the condition - usually in parentheses
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
@@ -834,6 +893,105 @@ fn find_if_statement_mutations(
             break;
         }
     }
+}
+
+fn find_else_branch_removal_mutation(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    let Some(alternative) = node.child_by_field_name("alternative") else {
+        return;
+    };
+    let Some(else_child) = find_else_child(node, source) else {
+        return;
+    };
+    mutations.push(Mutation::new(
+        file_path.to_path_buf(),
+        else_child.start_byte(),
+        alternative.end_byte(),
+        else_child.start_position().row + 1,
+        else_child.start_position().column + 1,
+        source_slice(source, else_child.start_byte(), alternative.end_byte()).to_owned(),
+        String::new(),
+        MutationOperator::ControlFlowRemoveElse,
+    ));
+}
+
+fn find_else_child<'tree>(node: &Node<'tree>, source: &str) -> Option<Node<'tree>> {
+    (0..node.child_count())
+        .filter_map(|i| node.child(i))
+        .find(|child| get_node_text(child, source) == "else")
+}
+
+fn source_slice(source: &str, start: usize, end: usize) -> &str {
+    source.get(start..end).unwrap_or_default()
+}
+
+fn find_block_statement_removal_mutation(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+    operator: MutationOperator,
+) {
+    if !is_block_child(node) {
+        return;
+    }
+    push_node_text_mutation(
+        node,
+        get_node_text(node, source),
+        file_path,
+        String::new(),
+        operator,
+        mutations,
+    );
+}
+
+fn find_return_removal_mutation(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    if get_node_text(node, source).trim() != "return;" {
+        return;
+    }
+    find_block_statement_removal_mutation(
+        node,
+        source,
+        file_path,
+        mutations,
+        MutationOperator::ControlFlowReturnRemoval,
+    );
+}
+
+fn find_await_removal_mutation(
+    node: &Node<'_>,
+    source: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    let text = get_node_text(node, source);
+    let Some(replacement) = text.strip_prefix("await").map(str::trim_start) else {
+        return;
+    };
+    if replacement.is_empty() {
+        return;
+    }
+    push_node_text_mutation(
+        node,
+        text,
+        file_path,
+        replacement,
+        MutationOperator::AsyncAwaitRemoval,
+        mutations,
+    );
+}
+
+fn is_block_child(node: &Node<'_>) -> bool {
+    node.parent().is_some_and(|parent| parent.kind() == "block")
 }
 
 fn find_string_mutation(
@@ -1019,6 +1177,26 @@ mod tests {
                 var interpolated = 'value $a';
                 return sum + diff + prod + div.toInt() + mod + length!;
               }
+
+              void visit(bool flag, List<int> values) {
+                while (flag) {
+                  break;
+                }
+                for (final item in values) {
+                  continue;
+                }
+                if (flag) {
+                  values.add(1);
+                } else {
+                  values.add(2);
+                }
+                return;
+              }
+
+              Future<int> load(int a) async {
+                var value = await Future.value(a);
+                return value;
+              }
             }
         "#;
         let mutations = parse_mutations(source);
@@ -1167,6 +1345,30 @@ mod tests {
         assert!(has_operator(
             &mutations,
             MutationOperator::ControlFlowIfConditionFalse
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::ControlFlowRemoveElse
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::ControlFlowBreakRemoval
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::ControlFlowContinueRemoval
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::ControlFlowReturnRemoval
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::AsyncAwaitRemoval
+        ));
+        assert!(has_operator(
+            &mutations,
+            MutationOperator::AsyncFutureValueToError
         ));
         assert!(has_operator(
             &mutations,

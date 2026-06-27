@@ -403,7 +403,10 @@ int increment(int n) {
             ("x && y", "x || y"),
             ("true", "false"),
             ("''", "'mutated'"),
+            ("-n", "n"),
             ("++n", "--n"),
+            ("++n", "n++"),
+            ("n++", "++n"),
         ];
 
         let mut parser = tree_sitter::Parser::new();
@@ -453,8 +456,11 @@ mod mutation_coverage {
             ("&&", vec!["||"]),
             ("||", vec!["&&"]),
             // Unary
+            ("-x", vec!["x"]),
             ("++", vec!["--"]),
             ("--", vec!["++"]),
+            ("++x", vec!["x++"]),
+            ("x++", vec!["++x"]),
             // Assignment
             ("+=", vec!["-="]),
             ("-=", vec!["+="]),

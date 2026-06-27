@@ -36,7 +36,8 @@ These concrete enum variants exist but are not emitted by the active parser.
 - `ComparisonGtToLte`: `> -> <=`.
 - `ComparisonGteToLte`: `>= -> <=`.
 - `UnaryMinusRemoval`: `-x -> x`.
-- `UnaryPlusMinus`: `+x -> -x`.
+- `UnaryPlusMinus`: `+x -> -x`; kept defensive because the current Dart grammar
+  does not parse unary `+` in valid source.
 - `UnaryPreToPost`: `++x -> x++` and likely `--x -> x--`.
 - `UnaryPostToPre`: `x++ -> ++x` and likely `x-- -> --x`.
 - `AssignmentAddToSub`: `+= -> -=`.
@@ -107,7 +108,8 @@ Recommended order:
 4. Implement simple null-safety variants: bang removal and null checks.
 5. Implement collection access/check variants, then `.add(...)` removal with
    duplicate protection against `MethodCallRemoval`.
-6. Implement unary sign and pre/post variants using AST-aware context checks.
+6. Implement unary sign and pre/post variants using AST-aware context checks;
+   leave `UnaryPlusMinus` non-emitting unless the parser sees valid unary `+`.
 7. Implement conservative control-flow removals.
 8. Implement conservative async variants.
 9. Update operator docs and any `--operators` filtering behavior after the

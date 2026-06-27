@@ -461,49 +461,129 @@ fn find_unary_mutations(
     mutations: &mut Vec<Mutation>,
 ) {
     let text = get_node_text(node, source);
+    find_unary_sign_mutation(node, text, file_path, mutations);
+    find_pre_post_unary_mutation(node, text, file_path, mutations);
 
     // Remove negation operator
     if let Some(replacement) = text.strip_prefix('!') {
         if !replacement.is_empty() {
-            mutations.push(Mutation::new(
-                file_path.to_path_buf(),
-                node.start_byte(),
-                node.end_byte(),
-                node.start_position().row + 1,
-                node.start_position().column + 1,
-                text.to_owned(),
-                replacement.to_owned(),
+            push_node_text_mutation(
+                node,
+                text,
+                file_path,
+                replacement,
                 MutationOperator::LogicalNotRemoval,
-            ));
+                mutations,
+            );
         }
     }
 
     // Swap increment/decrement
     if text.starts_with("++") || text.ends_with("++") {
         let replacement = text.replace("++", "--");
-        mutations.push(Mutation::new(
-            file_path.to_path_buf(),
-            node.start_byte(),
-            node.end_byte(),
-            node.start_position().row + 1,
-            node.start_position().column + 1,
-            text.to_owned(),
+        push_node_text_mutation(
+            node,
+            text,
+            file_path,
             replacement,
             MutationOperator::UnaryIncrementToDecrement,
-        ));
+            mutations,
+        );
     } else if text.starts_with("--") || text.ends_with("--") {
         let replacement = text.replace("--", "++");
-        mutations.push(Mutation::new(
-            file_path.to_path_buf(),
-            node.start_byte(),
-            node.end_byte(),
-            node.start_position().row + 1,
-            node.start_position().column + 1,
-            text.to_owned(),
+        push_node_text_mutation(
+            node,
+            text,
+            file_path,
             replacement,
             MutationOperator::UnaryDecrementToIncrement,
-        ));
+            mutations,
+        );
     }
+}
+
+fn find_unary_sign_mutation(
+    node: &Node<'_>,
+    text: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    if let Some(replacement) = text.strip_prefix('-').filter(|_| !text.starts_with("--")) {
+        push_node_text_mutation(
+            node,
+            text,
+            file_path,
+            replacement,
+            MutationOperator::UnaryMinusRemoval,
+            mutations,
+        );
+    } else if let Some(operand) = text.strip_prefix('+').filter(|_| !text.starts_with("++")) {
+        push_node_text_mutation(
+            node,
+            text,
+            file_path,
+            format!("-{operand}"),
+            MutationOperator::UnaryPlusMinus,
+            mutations,
+        );
+    }
+}
+
+fn find_pre_post_unary_mutation(
+    node: &Node<'_>,
+    text: &str,
+    file_path: &Path,
+    mutations: &mut Vec<Mutation>,
+) {
+    let Some((replacement, operator)) = pre_post_unary_replacement(node, text) else {
+        return;
+    };
+    push_node_text_mutation(node, text, file_path, replacement, operator, mutations);
+}
+
+fn pre_post_unary_replacement(node: &Node<'_>, text: &str) -> Option<(String, MutationOperator)> {
+    if !is_value_used_unary(node) {
+        return None;
+    }
+    text.strip_prefix("++")
+        .map(|operand| (format!("{operand}++"), MutationOperator::UnaryPreToPost))
+        .or_else(|| {
+            text.strip_prefix("--")
+                .map(|operand| (format!("{operand}--"), MutationOperator::UnaryPreToPost))
+        })
+        .or_else(|| {
+            text.strip_suffix("++")
+                .map(|operand| (format!("++{operand}"), MutationOperator::UnaryPostToPre))
+        })
+        .or_else(|| {
+            text.strip_suffix("--")
+                .map(|operand| (format!("--{operand}"), MutationOperator::UnaryPostToPre))
+        })
+}
+
+fn is_value_used_unary(node: &Node<'_>) -> bool {
+    node.parent()
+        .is_some_and(|parent| parent.kind() != "expression_statement")
+}
+
+fn push_node_text_mutation(
+    node: &Node<'_>,
+    text: &str,
+    file_path: &Path,
+    replacement: impl Into<String>,
+    operator: MutationOperator,
+    mutations: &mut Vec<Mutation>,
+) {
+    mutations.push(Mutation::new(
+        file_path.to_path_buf(),
+        node.start_byte(),
+        node.end_byte(),
+        node.start_position().row + 1,
+        node.start_position().column + 1,
+        text.to_owned(),
+        replacement.into(),
+        operator,
+    ));
 }
 
 fn find_assignment_mutations(
@@ -910,8 +990,11 @@ mod tests {
                 var anded = flag && a > 0;
                 var ored = flag || b > 0;
                 var negated = !flag;
+                var negative = -a;
                 ++a;
                 b--;
+                var preIncrementValue = ++a;
+                var postIncrementValue = b++;
                 sum += a;
                 diff -= b;
                 prod *= a;
@@ -1007,12 +1090,18 @@ mod tests {
         ));
         assert!(has_operator(
             &mutations,
+            MutationOperator::UnaryMinusRemoval
+        ));
+        assert!(has_operator(
+            &mutations,
             MutationOperator::UnaryIncrementToDecrement
         ));
         assert!(has_operator(
             &mutations,
             MutationOperator::UnaryDecrementToIncrement
         ));
+        assert!(has_operator(&mutations, MutationOperator::UnaryPreToPost));
+        assert!(has_operator(&mutations, MutationOperator::UnaryPostToPre));
         assert!(has_operator(
             &mutations,
             MutationOperator::AssignmentAddToSub
